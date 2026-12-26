@@ -1,0 +1,16 @@
+# 依賴與建置產物
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# 使用者本機書籍與打包測試檔（切勿上傳個人書檔至公開或遠端倉庫）
+packed-books/
+*.zip
+*.epub
+
+# 編輯器與系統暫存
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db
