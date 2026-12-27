@@ -249,17 +249,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         if (menuBookId) setMenuBookId(null);
       }}
     >
-      {/* 隱藏檔案挑選器：刻意不鎖定 accept 副檔名，避免 Android 系統檔案挑選器將 .zip / .md 反灰無法點選 */}
+      {/* 隱藏檔案挑選器：使用標準非媒體 MIME 類型，避免 Android Chrome 跳出拍照／錄音權限，同時確保 .zip / .md / .txt 可正常選取 */}
       <input
         ref={fileInputRef}
         type="file"
         multiple
+        accept="text/*,application/zip,application/x-zip-compressed,application/octet-stream,application/json"
         className="sr-only-input"
         onChange={handleFileInputChange}
       />
       <input
         ref={backupInputRef}
         type="file"
+        accept="application/json,text/plain,application/octet-stream"
         className="sr-only-input"
         onChange={handleImportBackupChange}
       />
