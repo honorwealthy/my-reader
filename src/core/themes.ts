@@ -132,7 +132,9 @@ export const COVER_PALETTES = [
   { bg: '#57665B', spine: '#3F4B43', text: '#F2F6F3' },
 ];
 
-/** 將主題套用至根節點 CSS 變數與行動裝置狀態列色 */
+const THEME_CACHE_KEY = 'inkflow-theme-cache-v1';
+
+/** 將主題套用至根節點 CSS 變數、系統色彩模式與行動裝置狀態列／底部導覽列色 */
 export function applyThemeToDocument(themeId: ThemeId): void {
   const palette = THEMES[themeId] ?? THEMES.warm;
   const root = document.documentElement;
@@ -144,10 +146,33 @@ export function applyThemeToDocument(themeId: ThemeId): void {
   root.style.setProperty('--accent', palette.accent);
   root.style.setProperty('--border', palette.border);
   root.style.setProperty('--quote-bg', palette.quoteBg);
+  root.style.backgroundColor = palette.bg;
+  root.style.colorScheme = palette.isDark ? 'dark' : 'light';
   root.dataset.theme = palette.id;
+
+  if (document.body) {
+    document.body.style.backgroundColor = palette.bg;
+  }
 
   const metaTheme = document.getElementById('meta-theme-color');
   if (metaTheme) {
     metaTheme.setAttribute('content', palette.bg);
+  }
+  const metaScheme = document.getElementById('meta-color-scheme');
+  if (metaScheme) {
+    metaScheme.setAttribute('content', palette.isDark ? 'dark' : 'light');
+  }
+  const metaApple = document.getElementById('meta-apple-status');
+  if (metaApple) {
+    metaApple.setAttribute('content', palette.isDark ? 'black-translucent' : 'default');
+  }
+
+  try {
+    localStorage.setItem(
+      THEME_CACHE_KEY,
+      JSON.stringify({ id: palette.id, bg: palette.bg, isDark: palette.isDark })
+    );
+  } catch {
+    // 忽略無痕模式儲存限制
   }
 }
