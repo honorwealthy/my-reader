@@ -89,6 +89,31 @@ export interface Bookmark {
   createdAt: number;
 }
 
+/** 閱讀標記與校對筆記（支援選詞畫線或整段標記＋自由備註） */
+export interface ReadingNote {
+  id: string;
+  bookId: string;
+  chapterIndex: number;
+  /** 對應原始檔名或鍵值（例如 7-5.md），供重匯對齊與匯出修正清單使用 */
+  chapterKey: string;
+  chapterTitle: string;
+  paragraphIndex: number;
+  /** 標記當時的完整段落文字（供匯出上下文與原詞變更比對） */
+  paragraphText: string;
+  /** 選取字詞於該段落內的起始索引（若為 null 代表整段標記） */
+  startOffset: number | null;
+  /** 選取字詞於該段落內的結束索引（不含 endOffset；null 代表整段標記） */
+  endOffset: number | null;
+  /** 使用者選取的特定詞句（整段標記時為空字串） */
+  selectedText: string;
+  /** 使用者自由撰寫的備註（可留空） */
+  note: string;
+  /** 更新書籍後，若該段已找不到原標記詞句則為 true */
+  textChanged?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 /** 內建五種護眼閱讀主題 */
 export type ThemeId = 'paper' | 'warm' | 'green' | 'dark' | 'oled';
 
@@ -152,6 +177,7 @@ export interface ReaderBackupPayload {
     title: string;
     progress?: Omit<ReadingProgress, 'bookId'>;
     bookmarks: Array<Omit<Bookmark, 'id' | 'bookId'>>;
+    notes?: Array<Omit<ReadingNote, 'id' | 'bookId'>>;
   }>;
 }
 

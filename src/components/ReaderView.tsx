@@ -16,25 +16,33 @@ import {
   Search,
   SlidersHorizontal,
 } from 'lucide-react';
+import { buildParagraphSegments } from '../core/notes';
 import { FONT_FAMILIES, THEME_LIST } from '../core/themes';
 import {
   addBookmark,
+  addNote,
+  clearBookNotes,
   getChapterContent,
   getReadingProgress,
   listBookmarks,
+  listNotes,
   removeBookmark,
+  removeNote,
   saveReadingProgress,
+  updateNote,
 } from '../storage/db';
 import type {
   BookMeta,
   Bookmark,
   ChapterContent,
   ReaderSettings,
+  ReadingNote,
   ReadingProgress,
 } from '../types/reader';
+import { NoteEditorSheet } from './NoteEditorSheet';
+import { SearchDrawer } from './SearchDrawer';
 import { SettingsDrawer } from './SettingsDrawer';
 import { TocDrawer } from './TocDrawer';
-import { SearchDrawer } from './SearchDrawer';
 
 interface ReaderViewProps {
   book: BookMeta;
@@ -56,10 +64,22 @@ interface ChapterSlideState {
   startDrag: number;
   outgoingChapter: ChapterContent;
   outgoingTranslateX: number;
+  outgoingNotesByPara: Map<number, ReadingNote[]>;
+}
+
+/** 開啟標記與備註編輯抽屜時的目標狀態 */
+interface NoteEditorTarget {
+  chapterIndex: number;
+  chapterKey: string;
+  chapterTitle: string;
+  paragraphIndex: number;
+  paragraphText: string;
+  existingNote: ReadingNote | null;
 }
 
 const TAP_GUIDE_STORAGE_KEY = 'inkflow-seen-tap-guide-v1';
 const PAGE_TURN_DURATION_MS = 220;
+const LONG_PRESS_DURATION_MS = 380;
 
 interface ChapterArticleProps {
   chapter: ChapterContent;
@@ -70,12 +90,37 @@ interface ChapterArticleProps {
     marginX: number;
     height: number;
   };
+  notesByPara: Map<number, ReadingNote[]>;
   articleRef?: React.RefObject<HTMLElement | null>;
+}
+
+/** 依據該段筆記繪製帶有畫線標記的文字內容 */
+function renderHighlightedText(
+  text: string,
+  paraNotes: ReadingNote[] | undefined
+): React.ReactNode {
+  if (!paraNotes || paraNotes.length === 0) return text;
+  const segments = buildParagraphSegments(text, paraNotes);
+  if (segments.length === 1 && !segments[0].noteId) return text;
+
+  return segments.map((seg, i) =>
+    seg.noteId ? (
+      <mark
+        key={`${seg.noteId}-${i}`}
+        data-note-id={seg.noteId}
+        className="reader-note-mark"
+      >
+        {seg.text}
+      </mark>
+    ) : (
+      <React.Fragment key={i}>{seg.text}</React.Fragment>
+    )
+  );
 }
 
 /** 單一章節多欄排版渲染元件（當前頁與跨節離場快照共用，確保像素完全一致） */
 const ChapterArticle: React.FC<ChapterArticleProps> = React.memo(
-  ({ chapter, settings, pageMetrics, articleRef }) => (
+  ({ chapter, settings, pageMetrics, notesByPara, articleRef }) => (
     <article
       ref={articleRef}
       className={`reader-columns ${settings.textIndent ? 'has-indent' : ''}`}
@@ -95,17 +140,32 @@ const ChapterArticle: React.FC<ChapterArticleProps> = React.memo(
       }
     >
       {chapter.blocks.map((block) => {
+        const paraNotes = notesByPara.get(block.index);
+        const wholeParaNote = paraNotes?.find((n) => n.startOffset === null);
+        const paraClass = wholeParaNote ? 'has-para-note' : '';
+        const paraNoteId = wholeParaNote?.id;
+
         if (block.type === 'heading1') {
           return (
-            <h1 key={block.index} data-p-idx={block.index} className="reader-h1">
-              {block.text}
+            <h1
+              key={block.index}
+              data-p-idx={block.index}
+              data-para-note-id={paraNoteId}
+              className={`reader-h1 ${paraClass}`}
+            >
+              {renderHighlightedText(block.text, paraNotes)}
             </h1>
           );
         }
         if (block.type === 'heading2') {
           return (
-            <h2 key={block.index} data-p-idx={block.index} className="reader-h2">
-              {block.text}
+            <h2
+              key={block.index}
+              data-p-idx={block.index}
+              data-para-note-id={paraNoteId}
+              className={`reader-h2 ${paraClass}`}
+            >
+              {renderHighlightedText(block.text, paraNotes)}
             </h2>
           );
         }
@@ -128,15 +188,21 @@ const ChapterArticle: React.FC<ChapterArticleProps> = React.memo(
             <blockquote
               key={block.index}
               data-p-idx={block.index}
-              className="reader-quote"
+              data-para-note-id={paraNoteId}
+              className={`reader-quote ${paraClass}`}
             >
-              {block.text}
+              {renderHighlightedText(block.text, paraNotes)}
             </blockquote>
           );
         }
         return (
-          <p key={block.index} data-p-idx={block.index} className="reader-p">
-            {block.text}
+          <p
+            key={block.index}
+            data-p-idx={block.index}
+            data-para-note-id={paraNoteId}
+            className={`reader-p ${paraClass}`}
+          >
+            {renderHighlightedText(block.text, paraNotes)}
           </p>
         );
       })}
@@ -166,7 +232,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   // 跨節連續滑頁過渡層狀態
   const [chapterSlide, setChapterSlide] = useState<ChapterSlideState | null>(null);
 
-  // 控制列、首次手勢指引與功能抽屜狀態
+  // 控制列、首次手勢指引、功能抽屜與標記編輯狀態
   const [chromeVisible, setChromeVisible] = useState<boolean>(false);
   const [showTapGuide, setShowTapGuide] = useState<boolean>(() => {
     try {
@@ -179,6 +245,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     'none' | 'toc' | 'settings' | 'search'
   >('none');
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
+  const [notes, setNotes] = useState<ReadingNote[]>([]);
+  const [noteEditor, setNoteEditor] = useState<NoteEditorTarget | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   // 舞台實測尺寸（由 ResizeObserver 即時維護）
@@ -200,8 +268,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const slideEndTimerRef = useRef<number | null>(null);
   const slideRaf1Ref = useRef<number | null>(null);
   const slideRaf2Ref = useRef<number | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
 
-  // 觸控追蹤資料
+  // 觸控追蹤資料（整合左右翻頁與長按段落選詞）
   const pointerStateRef = useRef<{
     active: boolean;
     pointerId: number;
@@ -210,6 +279,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     startTime: number;
     dragging: boolean;
     lockedVertical: boolean;
+    longPressed: boolean;
+    hitNoteId: string | null;
+    hitParaNoteId: string | null;
   }>({
     active: false,
     pointerId: -1,
@@ -218,7 +290,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     startTime: 0,
     dragging: false,
     lockedVertical: false,
+    longPressed: false,
+    hitNoteId: null,
+    hitParaNoteId: null,
   });
+
+  const clearLongPressTimer = useCallback(() => {
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  }, []);
 
   const dismissTapGuide = useCallback(() => {
     setShowTapGuide(false);
@@ -262,10 +344,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
       clearChapterSlide();
+      clearLongPressTimer();
     };
-  }, [clearChapterSlide]);
+  }, [clearChapterSlide, clearLongPressTimer]);
 
-  // 初次開啟本書：讀取進度與書籤（chapterIndex 由 null → 目標章節索引，保證第 0 章必定觸發載入）
+  // 初次開啟本書：讀取進度、書籤與筆記（chapterIndex 由 null → 目標章節，保證第 0 章必定觸發載入）
   useEffect(() => {
     let cancelled = false;
     clearChapterSlide();
@@ -276,13 +359,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setLayoutReady(false);
 
     (async () => {
-      const [savedProgress, savedBookmarks] = await Promise.all([
+      const [savedProgress, savedBookmarks, savedNotes] = await Promise.all([
         getReadingProgress(book.id),
         listBookmarks(book.id),
+        listNotes(book.id),
       ]);
       if (cancelled) return;
 
       setBookmarks(savedBookmarks);
+      setNotes(savedNotes);
 
       const startChapterIdx = savedProgress
         ? Math.min(
@@ -333,6 +418,24 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       window.clearTimeout(slowTimer);
     };
   }, [book.id, chapterIndex]);
+
+  // 將目前章節的所有筆記依 paragraphIndex 分組，供內文畫線渲染使用
+  const currentChapterNotesByPara = useMemo(() => {
+    const map = new Map<number, ReadingNote[]>();
+    for (const n of notes) {
+      if (n.chapterIndex !== activeChapterIndex) continue;
+      const arr = map.get(n.paragraphIndex);
+      if (arr) arr.push(n);
+      else map.set(n.paragraphIndex, [n]);
+    }
+    return map;
+  }, [notes, activeChapterIndex]);
+
+  const notesById = useMemo(() => {
+    const map = new Map<string, ReadingNote>();
+    notes.forEach((n) => map.set(n.id, n));
+    return map;
+  }, [notes]);
 
   // 監測舞台實際像素尺寸（旋轉螢幕、安全區變化、頁首尾開關皆自動同步）
   useLayoutEffect(() => {
@@ -459,7 +562,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         }
       }
 
-      // 定位重算時永遠關閉軌道動畫，瞬間精準對齊頁碼
       setAnimateTrack(false);
       setCurrentPage(targetPage);
       const visiblePara = findFirstParagraphOnPage(targetPage);
@@ -467,7 +569,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       setCurrentParagraphIdx(visiblePara);
       setLayoutReady(true);
 
-      // 若本次切章正等待跨節滑入過渡，待新章節頁碼就定位後啟動雙層同步平滑推頁
       if (pendingSlideRef.current) {
         pendingSlideRef.current = false;
         slideRaf1Ref.current = window.requestAnimationFrame(() => {
@@ -568,7 +669,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     findFirstParagraphOnPage,
   ]);
 
-  // 切章共用函式（目錄／搜尋跳章為直接瞬移；跨節連續翻頁則透過 slide 選項呈現無縫滑動）
+  // 切章共用函式
   const jumpToChapter = useCallback(
     (
       targetIdx: number,
@@ -592,6 +693,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           startDrag: slideOption.startDrag,
           outgoingChapter: chapter,
           outgoingTranslateX: -currentPage * pageMetrics.stride,
+          outgoingNotesByPara: currentChapterNotesByPara,
         });
       } else {
         clearChapterSlide();
@@ -608,6 +710,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       currentPage,
       pageMetrics.stride,
       settings.pageAnimation,
+      currentChapterNotesByPara,
       clearChapterSlide,
       measureAndAnchor,
     ]
@@ -674,9 +777,59 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     ]
   );
 
-  // 鍵盤快速翻頁（電腦端與藍牙翻頁器）
+  /** 針對指定段落或既有筆記開啟選詞／備註抽屜 */
+  const openNoteEditorForParagraph = useCallback(
+    (paragraphIdx: number, existingNote: ReadingNote | null = null) => {
+      if (!chapter || chapterIndex === null) return;
+      const block = chapter.blocks.find((b) => b.index === paragraphIdx);
+      if (!block || !block.text.trim()) return;
+      const chMeta = book.chapters[chapterIndex];
+      setChromeVisible(false);
+      setNoteEditor({
+        chapterIndex,
+        chapterKey: chMeta?.key ?? chapter.key,
+        chapterTitle: chMeta?.title ?? chapter.title,
+        paragraphIndex: block.index,
+        paragraphText: block.text,
+        existingNote,
+      });
+    },
+    [chapter, chapterIndex, book.chapters]
+  );
+
+  /** 從筆記清單直接編輯任一章節的既有筆記 */
+  const openNoteEditorForExisting = useCallback(
+    async (note: ReadingNote) => {
+      setActiveDrawer('none');
+      setChromeVisible(false);
+      // 優先讀取該章節目前最新段落文字，若已更動仍保留原存段落供檢視
+      let latestText = note.paragraphText;
+      const chContent = await getChapterContent(book.id, note.chapterIndex);
+      const latestBlock = chContent?.blocks.find(
+        (b) => b.index === note.paragraphIndex
+      );
+      if (latestBlock && latestBlock.text.trim()) {
+        latestText = latestBlock.text;
+      }
+      setNoteEditor({
+        chapterIndex: note.chapterIndex,
+        chapterKey: note.chapterKey,
+        chapterTitle: note.chapterTitle,
+        paragraphIndex: note.paragraphIndex,
+        paragraphText: latestText,
+        existingNote: note,
+      });
+    },
+    [book.id]
+  );
+
+  // 鍵盤快速翻頁
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (noteEditor) {
+        if (e.key === 'Escape') setNoteEditor(null);
+        return;
+      }
       if (showTapGuide) {
         dismissTapGuide();
         return;
@@ -701,15 +854,33 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showTapGuide, dismissTapGuide, activeDrawer, chromeVisible, goNextPage, goPrevPage]);
+  }, [
+    noteEditor,
+    showTapGuide,
+    dismissTapGuide,
+    activeDrawer,
+    chromeVisible,
+    goNextPage,
+    goPrevPage,
+  ]);
 
-  // 指標與手勢事件處理（支援左右跟手滑動翻頁 + 左中右點擊熱區 + 避開 iOS 左緣手勢）
+  // 指標與手勢事件處理（左右滑動翻頁 + 左中右點擊熱區 + 長按段落選詞做筆記）
   const handlePointerDown = (e: React.PointerEvent<HTMLElement>) => {
-    if (activeDrawer !== 'none' || showTapGuide) return;
+    if (activeDrawer !== 'none' || showTapGuide || noteEditor) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
     // 避開螢幕最左緣 16px，避免與 iOS Safari 邊緣返回手勢衝突
     if (e.pointerType === 'touch' && e.clientX < 16) return;
+
+    const targetEl = e.target as HTMLElement | null;
+    const markEl = targetEl?.closest<HTMLElement>('[data-note-id]');
+    const blockEl = targetEl?.closest<HTMLElement>('[data-p-idx]');
+    const hitNoteId = markEl?.dataset.noteId ?? null;
+    const hitParaNoteId = blockEl?.dataset.paraNoteId ?? null;
+    const hitParaIdx =
+      blockEl && !blockEl.classList.contains('reader-divider')
+        ? Number(blockEl.dataset.pIdx)
+        : null;
 
     pointerStateRef.current = {
       active: true,
@@ -719,7 +890,32 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       startTime: performance.now(),
       dragging: false,
       lockedVertical: false,
+      longPressed: false,
+      hitNoteId,
+      hitParaNoteId,
     };
+
+    clearLongPressTimer();
+    if (!chromeVisible && hitParaIdx !== null && !Number.isNaN(hitParaIdx)) {
+      longPressTimerRef.current = window.setTimeout(() => {
+        const ps = pointerStateRef.current;
+        if (!ps.active || ps.dragging || ps.lockedVertical) return;
+        ps.longPressed = true;
+        ps.active = false;
+
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          try {
+            navigator.vibrate(16);
+          } catch {
+            // 忽略裝置不支援震動
+          }
+        }
+
+        // 若正好長按在某筆既有標記詞上，直接編輯該筆；否則對此段落新增標記
+        const existing = hitNoteId ? notesById.get(hitNoteId) ?? null : null;
+        openNoteEditorForParagraph(hitParaIdx, existing);
+      }, LONG_PRESS_DURATION_MS);
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
@@ -728,6 +924,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
     const dx = e.clientX - ps.startX;
     const dy = e.clientY - ps.startY;
+
+    // 只要手指移動超過 8px 立刻取消長按計時，確保左右滑動翻頁手感完全零延遲
+    if (Math.hypot(dx, dy) > 8) {
+      clearLongPressTimer();
+    }
 
     if (!ps.dragging) {
       if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
@@ -762,9 +963,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     e: React.PointerEvent<HTMLElement>,
     cancelled: boolean
   ) => {
+    clearLongPressTimer();
     const ps = pointerStateRef.current;
     if (!ps.active || ps.pointerId !== e.pointerId) return;
     ps.active = false;
+
+    if (ps.longPressed) return;
 
     const dx = e.clientX - ps.startX;
     const elapsed = Math.max(1, performance.now() - ps.startTime);
@@ -784,19 +988,44 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           return;
         }
       }
-      // 未達翻頁門檻時平滑彈回原頁
       setAnimateTrack(settings.pageAnimation);
       return;
     }
 
     if (cancelled || ps.lockedVertical) return;
 
-    // 輕點判斷（Tap Zones）
+    // 工具列展開時，輕點先收合工具列
     if (chromeVisible) {
       setChromeVisible(false);
       return;
     }
 
+    // 若直接輕點在已畫線的標記詞上，優先開啟該筆筆記檢視／編輯
+    if (ps.hitNoteId) {
+      const existing = notesById.get(ps.hitNoteId);
+      if (existing) {
+        openNoteEditorForParagraph(existing.paragraphIndex, existing);
+        return;
+      }
+    }
+
+    // 若點在整段標記的左側細豎線區域（左 26px 內），同樣直接開啟該整段筆記編輯
+    if (ps.hitParaNoteId) {
+      const targetEl = e.target as HTMLElement | null;
+      const blockEl = targetEl?.closest<HTMLElement>('[data-para-note-id]');
+      if (blockEl) {
+        const blockRect = blockEl.getBoundingClientRect();
+        if (e.clientX - blockRect.left <= 26) {
+          const existing = notesById.get(ps.hitParaNoteId);
+          if (existing) {
+            openNoteEditorForParagraph(existing.paragraphIndex, existing);
+            return;
+          }
+        }
+      }
+    }
+
+    // 輕點左中右熱區（左 30% 上一頁／中 40% 工具列／右 30% 下一頁）
     const rect = e.currentTarget.getBoundingClientRect();
     const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
 
@@ -805,11 +1034,28 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     } else if (relX > 0.7) {
       goNextPage();
     } else {
+      // 若點擊中央剛好點在帶整段標記線的段落最左側邊緣，或一般中央喚出工具列
       setChromeVisible(true);
     }
   };
 
-  // 判斷目前頁是否已加入書籤
+  // 桌面滑鼠右鍵快捷選詞／手機長按抑制瀏覽器系統右鍵選單
+  const handleStageContextMenu = (e: React.MouseEvent<HTMLElement>) => {
+    e.preventDefault();
+    if (activeDrawer !== 'none' || showTapGuide || noteEditor) return;
+    const targetEl = e.target as HTMLElement | null;
+    const markEl = targetEl?.closest<HTMLElement>('[data-note-id]');
+    const blockEl = targetEl?.closest<HTMLElement>('[data-p-idx]');
+    if (!blockEl || blockEl.classList.contains('reader-divider')) return;
+    const pIdx = Number(blockEl.dataset.pIdx);
+    if (Number.isNaN(pIdx)) return;
+    const existing = markEl?.dataset.noteId
+      ? notesById.get(markEl.dataset.noteId) ?? null
+      : null;
+    openNoteEditorForParagraph(pIdx, existing);
+  };
+
+  // 書籤邏輯
   const currentBookmark = useMemo(() => {
     return bookmarks.find(
       (b) =>
@@ -846,6 +1092,73 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const handleRemoveBookmarkById = async (id: string) => {
     await removeBookmark(id);
     setBookmarks((prev) => prev.filter((b) => b.id !== id));
+  };
+
+  // 筆記 CRUD 與清空
+  const handleSaveNote = async (payload: {
+    startOffset: number | null;
+    endOffset: number | null;
+    selectedText: string;
+    note: string;
+  }) => {
+    if (!noteEditor) return;
+
+    if (noteEditor.existingNote) {
+      const updated = await updateNote({
+        ...noteEditor.existingNote,
+        paragraphText: noteEditor.paragraphText,
+        startOffset: payload.startOffset,
+        endOffset: payload.endOffset,
+        selectedText: payload.selectedText,
+        note: payload.note,
+        textChanged: false,
+      });
+      setNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      setNoteEditor(null);
+      showToast('已更新標記');
+    } else {
+      const created = await addNote({
+        bookId: book.id,
+        chapterIndex: noteEditor.chapterIndex,
+        chapterKey: noteEditor.chapterKey,
+        chapterTitle: noteEditor.chapterTitle,
+        paragraphIndex: noteEditor.paragraphIndex,
+        paragraphText: noteEditor.paragraphText,
+        startOffset: payload.startOffset,
+        endOffset: payload.endOffset,
+        selectedText: payload.selectedText,
+        note: payload.note,
+      });
+      setNotes((prev) => {
+        const next = [...prev, created];
+        next.sort((a, b) => {
+          if (a.chapterIndex !== b.chapterIndex) {
+            return a.chapterIndex - b.chapterIndex;
+          }
+          if (a.paragraphIndex !== b.paragraphIndex) {
+            return a.paragraphIndex - b.paragraphIndex;
+          }
+          return (a.startOffset ?? 0) - (b.startOffset ?? 0);
+        });
+        return next;
+      });
+      setNoteEditor(null);
+      showToast('已儲存標記');
+    }
+  };
+
+  const handleDeleteNoteById = async (noteId: string) => {
+    await removeNote(noteId);
+    setNotes((prev) => prev.filter((n) => n.id !== noteId));
+    setNoteEditor((cur) => (cur?.existingNote?.id === noteId ? null : cur));
+    showToast('已刪除標記');
+  };
+
+  const handleClearAllNotes = async () => {
+    if (notes.length === 0) return;
+    await clearBookNotes(book.id);
+    setNotes([]);
+    showToast('已清空本書全部筆記');
   };
 
   const currentChapterMeta = book.chapters[activeChapterIndex];
@@ -891,8 +1204,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={(e) => handlePointerUpOrCancel(e, false)}
         onPointerCancel={(e) => handlePointerUpOrCancel(e, true)}
+        onContextMenu={handleStageContextMenu}
       >
-        {/* 跨節離場舊頁快照層（與新章節同步滑出，創造無縫連續換頁體驗） */}
+        {/* 跨節離場舊頁快照層 */}
         {chapterSlide && (
           <div
             className="reader-slide-layer reader-outgoing-layer"
@@ -914,6 +1228,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 chapter={chapterSlide.outgoingChapter}
                 settings={settings}
                 pageMetrics={pageMetrics}
+                notesByPara={chapterSlide.outgoingNotesByPara}
               />
             </div>
           </div>
@@ -953,6 +1268,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 chapter={chapter}
                 settings={settings}
                 pageMetrics={pageMetrics}
+                notesByPara={currentChapterNotesByPara}
                 articleRef={columnsRef}
               />
             </div>
@@ -975,13 +1291,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <div className="tap-guide-zone center">
               <List size={26} />
               <strong>點此喚出選單</strong>
-              <small>目錄・書籤・排版・搜尋</small>
+              <small>目錄・筆記・書籤・排版</small>
             </div>
             <div className="tap-guide-zone side">
               <ChevronRight size={26} />
               <span>下一頁</span>
             </div>
-            <div className="tap-guide-dismiss">輕點任意處開始閱讀（亦支援左右滑動翻頁）</div>
+            <div className="tap-guide-dismiss">
+              輕點任意處開始閱讀（長按段落可選詞做筆記）
+            </div>
           </div>
         )}
       </main>
@@ -1036,7 +1354,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         </button>
       </div>
 
-      {/* 底部浮動控制列（章節切換、頁碼拉桿、主題快選、目錄與排版按鈕） */}
+      {/* 底部浮動控制列 */}
       <div className={`reader-bottom-bar ${chromeVisible ? 'open' : ''}`}>
         <div className="reader-progress-row">
           <button
@@ -1102,7 +1420,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             }}
           >
             <List size={20} />
-            <span>目錄與書籤</span>
+            <span>目錄・筆記</span>
           </button>
 
           <button
@@ -1119,12 +1437,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         </div>
       </div>
 
-      {/* 目錄與書籤側邊抽屜 */}
+      {/* 目錄、書籤與筆記側邊抽屜 */}
       {activeDrawer === 'toc' && (
         <TocDrawer
           book={book}
           currentChapterIndex={activeChapterIndex}
           bookmarks={bookmarks}
+          notes={notes}
           onClose={() => setActiveDrawer('none')}
           onSelectChapter={(idx) => {
             setActiveDrawer('none');
@@ -1138,6 +1457,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             });
           }}
           onRemoveBookmark={handleRemoveBookmarkById}
+          onSelectNote={(n) => {
+            setActiveDrawer('none');
+            jumpToChapter(n.chapterIndex, {
+              kind: 'paragraph',
+              paragraphIndex: n.paragraphIndex,
+            });
+          }}
+          onEditNote={openNoteEditorForExisting}
+          onRemoveNote={handleDeleteNoteById}
+          onClearAllNotes={handleClearAllNotes}
+          onNotify={showToast}
         />
       )}
 
@@ -1159,6 +1489,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             setActiveDrawer('none');
             jumpToChapter(chIdx, { kind: 'paragraph', paragraphIndex: pIdx });
           }}
+        />
+      )}
+
+      {/* 選詞標記與備註底部卡片 */}
+      {noteEditor && (
+        <NoteEditorSheet
+          paragraphText={noteEditor.paragraphText}
+          chapterTitle={noteEditor.chapterTitle}
+          existingNote={noteEditor.existingNote}
+          onSave={handleSaveNote}
+          onDelete={noteEditor.existingNote ? handleDeleteNoteById : undefined}
+          onClose={() => setNoteEditor(null)}
         />
       )}
     </div>

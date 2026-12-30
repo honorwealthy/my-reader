@@ -189,7 +189,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       a.click();
       URL.revokeObjectURL(url);
       setBackupModalOpen(false);
-      showBanner('info', '已匯出進度、書籤與排版設定備份檔');
+      showBanner('info', '已匯出進度、書籤、筆記與排版設定備份檔');
     } catch {
       showBanner('error', '匯出備份失敗');
     }
@@ -210,7 +210,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       setBackupModalOpen(false);
       showBanner(
         'info',
-        `還原完成：比對成功 ${res.matchedBooks} 本書，匯入 ${res.restoredBookmarks} 筆書籤`
+        `還原完成：比對成功 ${res.matchedBooks} 本書，匯入 ${res.restoredBookmarks} 筆書籤、${res.restoredNotes} 筆筆記`
       );
     } catch (err) {
       showBanner(
@@ -655,9 +655,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       {backupModalOpen && (
         <div className="modal-backdrop" onClick={() => setBackupModalOpen(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <h3>進度與書籤備份</h3>
+            <h3>進度、書籤與筆記備份</h3>
             <p className="modal-desc">
-              匯出輕量的 JSON 備份檔（包含排版設定、每本書的閱讀進度與書籤，不含書籍原文），方便跨裝置或在將來升級原生 App 時無痛移轉紀錄。
+              匯出輕量的 JSON 備份檔（包含排版設定、每本書的閱讀進度、書籤與閱讀筆記，不含書籍原文），方便跨裝置或在將來升級原生 App 時無痛移轉紀錄。
             </p>
             <div className="modal-actions stacked">
               <button

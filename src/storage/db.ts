@@ -1,6 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { COVER_PALETTES, DEFAULT_SETTINGS } from '../core/themes';
 import { hashStringToIndex } from '../core/parser';
+import { resolveNoteSpan } from '../core/notes';
 import type {
   BookMeta,
   Bookmark,
@@ -9,12 +10,13 @@ import type {
   ParsedBookData,
   ReaderBackupPayload,
   ReaderSettings,
+  ReadingNote,
   ReadingProgress,
   SearchMatch,
 } from '../types/reader';
 
 const DB_NAME = 'inkflow-reader-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 interface ReaderDBSchema extends DBSchema {
   books: {
@@ -34,6 +36,11 @@ interface ReaderDBSchema extends DBSchema {
   bookmarks: {
     key: string;
     value: Bookmark;
+    indexes: { 'by-bookId': string };
+  };
+  notes: {
+    key: string;
+    value: ReadingNote;
     indexes: { 'by-bookId': string };
   };
   settings: {
@@ -62,6 +69,10 @@ function getDB(): Promise<IDBPDatabase<ReaderDBSchema>> {
         }
         if (!db.objectStoreNames.contains('bookmarks')) {
           const store = db.createObjectStore('bookmarks', { keyPath: 'id' });
+          store.createIndex('by-bookId', 'bookId', { unique: false });
+        }
+        if (!db.objectStoreNames.contains('notes')) {
+          const store = db.createObjectStore('notes', { keyPath: 'id' });
           store.createIndex('by-bookId', 'bookId', { unique: false });
         }
         if (!db.objectStoreNames.contains('settings')) {
@@ -172,7 +183,10 @@ export async function saveParsedBook(parsed: ParsedBookData): Promise<{
     updatedAt: now,
   };
 
-  const tx = db.transaction(['books', 'chapters', 'progress', 'bookmarks'], 'readwrite');
+  const tx = db.transaction(
+    ['books', 'chapters', 'progress', 'bookmarks', 'notes'],
+    'readwrite'
+  );
 
   // 若為更新舊書，先清掉舊章節紀錄避免殘留多餘章節
   if (existing) {
@@ -242,6 +256,77 @@ export async function saveParsedBook(parsed: ParsedBookData): Promise<{
         });
       }
     }
+
+    // 同步對齊閱讀筆記至新版章節與段落，並偵測原標記詞句是否已在原稿修改
+    const oldNotes = await tx
+      .objectStore('notes')
+      .index('by-bookId')
+      .getAll(bookId);
+    for (const note of oldNotes) {
+      const mappedIndex =
+        keyToIndex.get(note.chapterKey) ??
+        Math.min(note.chapterIndex, Math.max(0, chaptersMeta.length - 1));
+      const mappedChapter = chaptersMeta[mappedIndex];
+      const newChapterContent = parsed.chapters[mappedIndex];
+      if (!mappedChapter || !newChapterContent) continue;
+
+      let nextParagraphIndex = Math.min(
+        note.paragraphIndex,
+        Math.max(0, newChapterContent.blocks.length - 1)
+      );
+      let nextStart = note.startOffset;
+      let nextEnd = note.endOffset;
+      let textChanged = false;
+
+      if (note.selectedText) {
+        // 先找原本段落，找不到再到同章節其他段落搜尋相同詞句
+        const targetBlock = newChapterContent.blocks[nextParagraphIndex];
+        let matchedSpan = targetBlock
+          ? resolveNoteSpan(note, targetBlock.text)
+          : null;
+
+        if (!matchedSpan) {
+          for (const blk of newChapterContent.blocks) {
+            if (!blk.text) continue;
+            const span = resolveNoteSpan(note, blk.text);
+            if (span) {
+              matchedSpan = span;
+              nextParagraphIndex = blk.index;
+              break;
+            }
+          }
+        }
+
+        if (matchedSpan) {
+          nextStart = matchedSpan.start;
+          nextEnd = matchedSpan.end;
+          textChanged = false;
+        } else {
+          textChanged = true;
+        }
+      } else {
+        const exactIdx = newChapterContent.blocks.findIndex(
+          (b) => b.text === note.paragraphText
+        );
+        if (exactIdx !== -1) {
+          nextParagraphIndex = exactIdx;
+          textChanged = false;
+        } else {
+          textChanged = true;
+        }
+      }
+
+      await tx.objectStore('notes').put({
+        ...note,
+        chapterIndex: mappedIndex,
+        chapterKey: mappedChapter.key,
+        chapterTitle: mappedChapter.title,
+        paragraphIndex: nextParagraphIndex,
+        startOffset: nextStart,
+        endOffset: nextEnd,
+        textChanged,
+      });
+    }
   }
 
   await tx.done;
@@ -269,10 +354,13 @@ export async function renameBook(bookId: string, newTitle: string): Promise<Book
   return updated;
 }
 
-/** 刪除書籍及其所有章節、進度與書籤 */
+/** 刪除書籍及其所有章節、進度、書籤與筆記 */
 export async function deleteBook(bookId: string): Promise<void> {
   const db = await getDB();
-  const tx = db.transaction(['books', 'chapters', 'progress', 'bookmarks'], 'readwrite');
+  const tx = db.transaction(
+    ['books', 'chapters', 'progress', 'bookmarks', 'notes'],
+    'readwrite'
+  );
   await tx.objectStore('books').delete(bookId);
   await tx.objectStore('progress').delete(bookId);
 
@@ -283,6 +371,10 @@ export async function deleteBook(bookId: string): Promise<void> {
   const bookmarkKeys = await tx.objectStore('bookmarks').index('by-bookId').getAllKeys(bookId);
   for (const k of bookmarkKeys) {
     await tx.objectStore('bookmarks').delete(k);
+  }
+  const noteKeys = await tx.objectStore('notes').index('by-bookId').getAllKeys(bookId);
+  for (const k of noteKeys) {
+    await tx.objectStore('notes').delete(k);
   }
   await tx.done;
 }
@@ -333,6 +425,60 @@ export async function addBookmark(
 export async function removeBookmark(bookmarkId: string): Promise<void> {
   const db = await getDB();
   await db.delete('bookmarks', bookmarkId);
+}
+
+/** 閱讀標記與筆記存取操作 */
+export async function listNotes(bookId: string): Promise<ReadingNote[]> {
+  const db = await getDB();
+  const list = await db.getAllFromIndex('notes', 'by-bookId', bookId);
+  list.sort((a, b) => {
+    if (a.chapterIndex !== b.chapterIndex) return a.chapterIndex - b.chapterIndex;
+    if (a.paragraphIndex !== b.paragraphIndex) {
+      return a.paragraphIndex - b.paragraphIndex;
+    }
+    return (a.startOffset ?? 0) - (b.startOffset ?? 0);
+  });
+  return list;
+}
+
+export async function addNote(
+  data: Omit<ReadingNote, 'id' | 'createdAt' | 'updatedAt'>
+): Promise<ReadingNote> {
+  const db = await getDB();
+  const now = Date.now();
+  const record: ReadingNote = {
+    ...data,
+    id: generateId(),
+    createdAt: now,
+    updatedAt: now,
+  };
+  await db.put('notes', record);
+  return record;
+}
+
+export async function updateNote(note: ReadingNote): Promise<ReadingNote> {
+  const db = await getDB();
+  const updated: ReadingNote = {
+    ...note,
+    updatedAt: Date.now(),
+  };
+  await db.put('notes', updated);
+  return updated;
+}
+
+export async function removeNote(noteId: string): Promise<void> {
+  const db = await getDB();
+  await db.delete('notes', noteId);
+}
+
+export async function clearBookNotes(bookId: string): Promise<void> {
+  const db = await getDB();
+  const tx = db.transaction('notes', 'readwrite');
+  const keys = await tx.store.index('by-bookId').getAllKeys(bookId);
+  for (const k of keys) {
+    await tx.store.delete(k);
+  }
+  await tx.done;
 }
 
 /** 閱讀設定存取 */
@@ -401,14 +547,15 @@ export async function searchInBook(
   return matches;
 }
 
-/** 匯出設定、閱讀進度與書籤的輕量備份檔（不含書籍原文） */
+/** 匯出設定、閱讀進度、書籤與筆記的輕量備份檔（不含書籍原文） */
 export async function exportBackup(): Promise<ReaderBackupPayload> {
   const db = await getDB();
-  const [settings, books, progressList, bookmarks] = await Promise.all([
+  const [settings, books, progressList, bookmarks, notes] = await Promise.all([
     getReaderSettings(),
     db.getAll('books'),
     db.getAll('progress'),
     db.getAll('bookmarks'),
+    db.getAll('notes'),
   ]);
 
   const progressByBook = new Map<string, ReadingProgress>();
@@ -421,6 +568,13 @@ export async function exportBackup(): Promise<ReaderBackupPayload> {
     bookmarksByBook.set(bm.bookId, arr);
   }
 
+  const notesByBook = new Map<string, ReadingNote[]>();
+  for (const n of notes) {
+    const arr = notesByBook.get(n.bookId) ?? [];
+    arr.push(n);
+    notesByBook.set(n.bookId, arr);
+  }
+
   return {
     version: 1,
     exportedAt: Date.now(),
@@ -428,6 +582,7 @@ export async function exportBackup(): Promise<ReaderBackupPayload> {
     books: books.map((book) => {
       const p = progressByBook.get(book.id);
       const bms = bookmarksByBook.get(book.id) ?? [];
+      const bookNotes = notesByBook.get(book.id) ?? [];
       return {
         bookKey: book.bookKey,
         title: book.title,
@@ -449,15 +604,33 @@ export async function exportBackup(): Promise<ReaderBackupPayload> {
           excerpt: b.excerpt,
           createdAt: b.createdAt,
         })),
+        notes: bookNotes.map((n) => ({
+          chapterIndex: n.chapterIndex,
+          chapterKey: n.chapterKey,
+          chapterTitle: n.chapterTitle,
+          paragraphIndex: n.paragraphIndex,
+          paragraphText: n.paragraphText,
+          startOffset: n.startOffset,
+          endOffset: n.endOffset,
+          selectedText: n.selectedText,
+          note: n.note,
+          textChanged: n.textChanged,
+          createdAt: n.createdAt,
+          updatedAt: n.updatedAt,
+        })),
       };
     }),
   };
 }
 
-/** 還原備份檔（自動依 bookKey 對應目前書架上的書籍） */
+/** 還原備份檔（自動依 bookKey 對應目前書架上的書籍，向後相容不含筆記的舊備份） */
 export async function importBackup(
   payload: ReaderBackupPayload
-): Promise<{ matchedBooks: number; restoredBookmarks: number }> {
+): Promise<{
+  matchedBooks: number;
+  restoredBookmarks: number;
+  restoredNotes: number;
+}> {
   if (!payload || payload.version !== 1 || !Array.isArray(payload.books)) {
     throw new Error('備份檔案格式不正確');
   }
@@ -473,6 +646,7 @@ export async function importBackup(
 
   let matchedBooks = 0;
   let restoredBookmarks = 0;
+  let restoredNotes = 0;
 
   for (const entry of payload.books) {
     const target = byKey.get(entry.bookKey);
@@ -515,7 +689,38 @@ export async function importBackup(
       });
       restoredBookmarks++;
     }
+
+    const existingNotes = await listNotes(target.id);
+    const existingNoteSet = new Set(
+      existingNotes.map(
+        (n) =>
+          `${n.chapterIndex}::${n.paragraphIndex}::${n.startOffset ?? -1}::${n.endOffset ?? -1}::${n.note}`
+      )
+    );
+
+    for (const n of entry.notes ?? []) {
+      const idx =
+        keyToIdx.get(n.chapterKey) ??
+        Math.min(n.chapterIndex, Math.max(0, target.chapterCount - 1));
+      const dedupKey = `${idx}::${n.paragraphIndex}::${n.startOffset ?? -1}::${n.endOffset ?? -1}::${n.note}`;
+      if (existingNoteSet.has(dedupKey)) continue;
+      existingNoteSet.add(dedupKey);
+      await addNote({
+        bookId: target.id,
+        chapterIndex: idx,
+        chapterKey: n.chapterKey,
+        chapterTitle: target.chapters[idx]?.title ?? n.chapterTitle,
+        paragraphIndex: n.paragraphIndex,
+        paragraphText: n.paragraphText,
+        startOffset: n.startOffset,
+        endOffset: n.endOffset,
+        selectedText: n.selectedText,
+        note: n.note,
+        textChanged: n.textChanged,
+      });
+      restoredNotes++;
+    }
   }
 
-  return { matchedBooks, restoredBookmarks };
+  return { matchedBooks, restoredBookmarks, restoredNotes };
 }

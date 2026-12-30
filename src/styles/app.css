@@ -985,6 +985,10 @@ input {
   border-bottom: 1px solid var(--border);
 }
 
+.drawer-tabs.three-cols {
+  grid-template-columns: repeat(3, 1fr);
+}
+
 .drawer-tabs button {
   padding: 11px 8px;
   border: none;
@@ -1436,6 +1440,16 @@ input {
   font-weight: 600;
 }
 
+.modal-btn.danger-outline {
+  background: transparent;
+  border-color: rgba(197, 59, 45, 0.45);
+  color: #c53b2d;
+}
+
+.modal-btn.flex-1 {
+  flex: 1;
+}
+
 .modal-btn.ghost {
   background: transparent;
   border-color: transparent;
@@ -1445,4 +1459,333 @@ input {
 .modal-btn:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+/* ==========================================================================
+   閱讀標記、觸控選詞卡片與筆記清單樣式
+   ========================================================================== */
+
+/* 內文選詞畫線標記（淺色／深色主題皆柔和清晰） */
+.reader-note-mark {
+  background: rgba(217, 132, 46, 0.24);
+  color: inherit;
+  border-bottom: 1.5px solid rgba(204, 114, 34, 0.78);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+[data-theme='dark'] .reader-note-mark,
+[data-theme='oled'] .reader-note-mark {
+  background: rgba(226, 152, 74, 0.22);
+  border-bottom-color: rgba(232, 160, 82, 0.72);
+}
+
+/* 整段標記（左側優雅細標記線） */
+.has-para-note {
+  border-left: 2.5px solid var(--accent);
+  padding-left: 10px;
+}
+
+/* 選詞與備註底部卡片 */
+.note-editor-sheet {
+  max-height: 88dvh;
+}
+
+.note-sheet-title-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.note-sheet-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.note-sheet-body {
+  gap: 12px;
+}
+
+.text-btn.compact {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.text-btn.danger-text {
+  color: #c53b2d;
+}
+
+.text-btn.danger-solid {
+  background: #c53b2d;
+  color: #fff;
+  font-weight: 600;
+}
+
+.word-picker-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.word-picker-hint {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.word-picker-box {
+  padding: 12px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 16px;
+  line-height: 1.85;
+  letter-spacing: 0.03em;
+  max-height: 42dvh;
+  overflow-y: auto;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  cursor: pointer;
+}
+
+.picker-char {
+  display: inline;
+  padding: 2px 0.5px;
+  border-radius: 3px;
+  transition: background-color 80ms ease;
+}
+
+.picker-char.selected {
+  background: rgba(217, 132, 46, 0.34);
+  border-bottom: 2px solid var(--accent);
+}
+
+.picker-char.edge-start {
+  border-top-left-radius: 5px;
+  border-bottom-left-radius: 5px;
+}
+
+.picker-char.edge-end {
+  border-top-right-radius: 5px;
+  border-bottom-right-radius: 5px;
+}
+
+.word-nudge-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: var(--surface-elevated);
+}
+
+.word-nudge-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.nudge-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.nudge-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.word-selected-pill {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.note-textarea-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.note-textarea-field textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14.5px;
+  line-height: 1.55;
+  resize: vertical;
+  outline: none;
+}
+
+.note-textarea-field textarea:focus {
+  border-color: var(--accent);
+}
+
+.note-sheet-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* 抽屜內的筆記管理分頁 */
+.notes-panel-toolbar {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.notes-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.notes-export-btns {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.mini-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.mini-action-btn:hover {
+  background: var(--surface-elevated);
+}
+
+.confirm-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.note-list-card {
+  display: flex;
+  align-items: flex-start;
+  border-bottom: 1px solid var(--border);
+}
+
+.note-list-main {
+  flex: 1;
+  min-width: 0;
+  padding: 12px 6px 12px 14px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.note-list-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.note-list-ch {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.note-file-chip {
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-elevated);
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.note-changed-chip {
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(197, 59, 45, 0.14);
+  color: #c53b2d;
+}
+
+.note-list-quote {
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.note-list-highlight {
+  display: inline;
+  background: rgba(217, 132, 46, 0.24);
+  border-bottom: 1.5px solid rgba(204, 114, 34, 0.72);
+  padding: 0 3px;
+  border-radius: 3px;
+  font-weight: 600;
+}
+
+.note-list-para,
+.note-list-context {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.note-list-memo {
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text);
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--quote-bg);
+  border-left: 2.5px solid var(--accent);
+  white-space: pre-wrap;
+}
+
+.note-list-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 6px 8px 0;
 }
