@@ -1,9 +1,10 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Download,
   Edit3,
   FolderPlus,
+  Loader2,
   MoreVertical,
   Moon,
   Plus,
@@ -81,7 +82,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [importing, setImporting] = useState<boolean>(false);
+  type ImportPhase = 'idle' | 'picking' | 'importing';
+  const [importPhase, setImportPhase] = useState<ImportPhase>('idle');
+  const importPhaseRef = useRef<ImportPhase>('idle');
+  const pickFallbackTimerRef = useRef<number | null>(null);
+  const pickNoBlurTimerRef = useRef<number | null>(null);
+  const pickWindowBlurredRef = useRef<boolean>(false);
+
   const [dragActive, setDragActive] = useState<boolean>(false);
   const [bannerMsg, setBannerMsg] = useState<{
     type: 'info' | 'error';
@@ -100,6 +107,96 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [backupModalOpen, setBackupModalOpen] = useState<boolean>(false);
 
   const isDark = THEMES[settings.theme]?.isDark ?? false;
+  const isBusy = importPhase !== 'idle';
+
+  const clearPickTimers = useCallback(() => {
+    if (pickFallbackTimerRef.current !== null) {
+      window.clearTimeout(pickFallbackTimerRef.current);
+      pickFallbackTimerRef.current = null;
+    }
+    if (pickNoBlurTimerRef.current !== null) {
+      window.clearTimeout(pickNoBlurTimerRef.current);
+      pickNoBlurTimerRef.current = null;
+    }
+  }, []);
+
+  const updateImportPhase = useCallback(
+    (next: ImportPhase) => {
+      importPhaseRef.current = next;
+      setImportPhase(next);
+      if (next !== 'picking') {
+        clearPickTimers();
+      }
+    },
+    [clearPickTimers]
+  );
+
+  // 監聽檔案挑選器 cancel 事件與視窗重新聚焦保底，取消選檔時立即解鎖按鈕且永不卡死
+  useEffect(() => {
+    const input = fileInputRef.current;
+
+    const handleCancel = () => {
+      if (importPhaseRef.current === 'picking') {
+        updateImportPhase('idle');
+      }
+    };
+
+    const handleBlur = () => {
+      if (importPhaseRef.current === 'picking') {
+        pickWindowBlurredRef.current = true;
+        if (pickNoBlurTimerRef.current !== null) {
+          window.clearTimeout(pickNoBlurTimerRef.current);
+          pickNoBlurTimerRef.current = null;
+        }
+      }
+    };
+
+    const scheduleReturnUnlock = () => {
+      if (importPhaseRef.current !== 'picking') return;
+      if (pickFallbackTimerRef.current !== null) {
+        window.clearTimeout(pickFallbackTimerRef.current);
+      }
+      // 預留 1 秒等待系統將選取的大檔送達 change 事件；若無任何回應則視為取消並自動解鎖
+      pickFallbackTimerRef.current = window.setTimeout(() => {
+        if (importPhaseRef.current === 'picking') {
+          updateImportPhase('idle');
+        }
+      }, 1000);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        scheduleReturnUnlock();
+      }
+    };
+
+    input?.addEventListener('cancel', handleCancel);
+    window.addEventListener('blur', handleBlur);
+    window.addEventListener('focus', scheduleReturnUnlock);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      clearPickTimers();
+      input?.removeEventListener('cancel', handleCancel);
+      window.removeEventListener('blur', handleBlur);
+      window.removeEventListener('focus', scheduleReturnUnlock);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [clearPickTimers, updateImportPhase]);
+
+  /** 按下匯入按鈕時立即鎖定並開啟系統檔案挑選器 */
+  const triggerFilePick = () => {
+    if (importPhaseRef.current !== 'idle') return;
+    pickWindowBlurredRef.current = false;
+    updateImportPhase('picking');
+    // 若極端情況下系統未開啟挑選器（頁面未失焦），1.2 秒後自動復原避免卡鎖
+    pickNoBlurTimerRef.current = window.setTimeout(() => {
+      if (importPhaseRef.current === 'picking' && !pickWindowBlurredRef.current) {
+        updateImportPhase('idle');
+      }
+    }, 1200);
+    fileInputRef.current?.click();
+  };
 
   const showBanner = (type: 'info' | 'error', text: string) => {
     setBannerMsg({ type, text });
@@ -111,12 +208,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   };
 
-  /** 執行實際匯入 */
+  /** 執行實際匯入（先讓瀏覽器繪製鎖定與轉圈畫面，再執行解壓與入庫） */
   const runImport = async (
     files: File[],
     options?: { mergeAsSingleBook?: boolean; customTitle?: string }
   ) => {
-    setImporting(true);
+    updateImportPhase('importing');
+    // 讓瀏覽器先完成一幀重繪，確保「匯入中…」與禁用樣式立即顯示
+    await new Promise<void>((resolve) => {
+      window.requestAnimationFrame(() => {
+        window.setTimeout(resolve, 0);
+      });
+    });
+
     try {
       const { results, errors } = await webFileSourceAdapter.importSelectedFiles(
         files,
@@ -143,21 +247,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         `匯入發生錯誤：${err instanceof Error ? err.message : String(err)}`
       );
     } finally {
-      setImporting(false);
+      updateImportPhase('idle');
     }
   };
 
   /** 處理使用者選取或拖入的檔案清單 */
   const handleIncomingFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
-    if (files.length === 0) return;
+    if (files.length === 0) {
+      updateImportPhase('idle');
+      return;
+    }
 
     const allPlainTexts =
       files.length > 1 &&
       files.every((f) => /\.(md|markdown|txt|json)$/i.test(f.name));
 
-    // 若一次選取多個散裝文字檔（非 zip），讓使用者決定是否合併為一本書
+    // 若一次選取多個散裝文字檔（非 zip），先解除選檔鎖定並詢問是否合併為一本書
     if (allPlainTexts) {
+      updateImportPhase('idle');
       setPendingMultiFiles(files);
       setMergeTitle(stripExtension(files[0].name));
       return;
@@ -167,11 +275,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    clearPickTimers();
     // 先同步複製檔案清單再清空 input，避免部分行動瀏覽器過早釋放 FileList
     const picked = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
     if (picked.length > 0) {
       await handleIncomingFiles(picked);
+    } else {
+      updateImportPhase('idle');
     }
   };
 
@@ -304,11 +415,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           <button
             type="button"
             className="pill-btn primary"
-            disabled={importing}
-            onClick={() => fileInputRef.current?.click()}
+            disabled={isBusy}
+            onClick={triggerFilePick}
           >
-            <Plus size={16} />
-            {importing ? '匯入中…' : '匯入書籍'}
+            {isBusy ? (
+              <Loader2 size={16} className="spin-icon" />
+            ) : (
+              <Plus size={16} />
+            )}
+            {importPhase === 'picking'
+              ? '選檔中…'
+              : importPhase === 'importing'
+                ? '匯入中…'
+                : '匯入書籍'}
           </button>
         </div>
       </header>
@@ -344,11 +463,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <button
               type="button"
               className="cta-import-btn"
-              disabled={importing}
-              onClick={() => fileInputRef.current?.click()}
+              disabled={isBusy}
+              onClick={triggerFilePick}
             >
-              <Plus size={18} />
-              選擇檔案匯入
+              {isBusy ? (
+                <Loader2 size={18} className="spin-icon" />
+              ) : (
+                <Plus size={18} />
+              )}
+              {importPhase === 'picking'
+                ? '選檔中…'
+                : importPhase === 'importing'
+                  ? '匯入中…'
+                  : '選擇檔案匯入'}
             </button>
             <div className="empty-tips">
               <span>支援自然數字排序（1-2 排在 1-10 前）</span>

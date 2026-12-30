@@ -122,9 +122,25 @@ input {
   color: var(--accent);
 }
 
-.pill-btn:disabled {
-  opacity: 0.6;
+.pill-btn:disabled,
+.cta-import-btn:disabled {
+  opacity: 0.62;
+  filter: saturate(0.75);
+  pointer-events: none;
   cursor: default;
+}
+
+.spin-icon {
+  animation: inkflow-spin 0.9s linear infinite;
+}
+
+@keyframes inkflow-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .text-btn {
